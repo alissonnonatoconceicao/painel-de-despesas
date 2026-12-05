@@ -1,86 +1,138 @@
 /*
- * Banco de dados TEMPORÁRIO em arquivo JSON.
- *
- * Todas as leituras/escritas passam por este arquivo. Quando o MySQL for
- * conectado, basta reescrever as funções exportadas abaixo mantendo as mesmas
- * assinaturas — as rotas não precisam mudar.
+ * Banco de dados MySQL.
+ * Mesmas funções do banco JSON, mas agora com "async": o MySQL responde
+ * depois, então cada função devolve uma Promise e quem chama usa "await".
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import type { BancoDeDados, DadosDespesa, Despesa, Usuario } from "../src/types.ts";
+import { createPool } from "mysql2/promise";
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { Categoria, DadosDespesa, Despesa, Usuario } from "../src/types.ts";
 
-const PASTA_SERVIDOR: string = dirname(fileURLToPath(import.meta.url));
-const CAMINHO_BANCO: string = join(PASTA_SERVIDOR, "dados", "banco.json");
+// Conexão (pool) criada uma vez. Os dados vêm do arquivo .env.
+const conexaoMysql = createPool({
+  host: process.env.DB_HOST ?? "localhost",
+  port: Number(process.env.DB_PORTA ?? 3306),
+  user: process.env.DB_USUARIO ?? "root",
+  password: process.env.DB_SENHA ?? "",
+  database: process.env.DB_NOME ?? "painel_despesas",
+  dateStrings: true, // devolve DATE como texto "AAAA-MM-DD" (e não como objeto Date)
+  connectionLimit: 5,
+});
 
-const BANCO_VAZIO: BancoDeDados = { usuarios: [], despesas: [] };
+/* ---------- Formato das linhas que o MySQL devolve ---------- */
 
-function garantirArquivoBanco(): void {
-  if (existsSync(CAMINHO_BANCO)) {
-    return;
-  }
+type LinhaUsuario = RowDataPacket & {
+  id: string;
+  nome_completo: string;
+  email: string;
+  telefone: string;
+  cpf: string;
+  senha_hash: string;
+  criado_em: string;
+};
 
-  mkdirSync(dirname(CAMINHO_BANCO), { recursive: true });
-  writeFileSync(CAMINHO_BANCO, JSON.stringify(BANCO_VAZIO, null, 2), "utf-8");
-}
+type LinhaDespesa = RowDataPacket & {
+  id: string;
+  usuario_id: string;
+  titulo: string;
+  valor: string | number; // DECIMAL chega como texto
+  categoria: Categoria;
+  data_despesa: string;
+};
 
-function lerBanco(): BancoDeDados {
-  garantirArquivoBanco();
-  const conteudoArquivo: string = readFileSync(CAMINHO_BANCO, "utf-8");
-  const banco = JSON.parse(conteudoArquivo) as Partial<BancoDeDados>;
+/* Converte "linha do banco" (nome_completo) em "objeto do projeto" (nomeCompleto). */
 
+function converterUsuario(linha: LinhaUsuario): Usuario {
   return {
-    usuarios: banco.usuarios ?? [],
-    despesas: banco.despesas ?? [],
+    id: linha.id,
+    nomeCompleto: linha.nome_completo,
+    email: linha.email,
+    telefone: linha.telefone,
+    cpf: linha.cpf,
+    senhaHash: linha.senha_hash,
+    criadoEm: linha.criado_em,
   };
 }
 
-function salvarBanco(banco: BancoDeDados): void {
-  writeFileSync(CAMINHO_BANCO, JSON.stringify(banco, null, 2), "utf-8");
+function converterDespesa(linha: LinhaDespesa): Despesa {
+  return {
+    id: linha.id,
+    usuarioId: linha.usuario_id,
+    titulo: linha.titulo,
+    valor: Number(linha.valor),
+    categoria: linha.categoria,
+    data: linha.data_despesa,
+  };
 }
 
 /* ---------- Tabela: usuarios ---------- */
 
-export function buscarUsuarioPorEmail(email: string): Usuario | undefined {
+export async function buscarUsuarioPorEmail(email: string): Promise<Usuario | undefined> {
   const emailNormalizado: string = email.trim().toLowerCase();
-  return lerBanco().usuarios.find((usuario) => usuario.email === emailNormalizado);
+  const [linhas] = await conexaoMysql.execute<LinhaUsuario[]>(
+    "SELECT * FROM usuarios WHERE email = ? LIMIT 1",
+    [emailNormalizado],
+  );
+  return linhas[0] ? converterUsuario(linhas[0]) : undefined;
 }
 
-export function buscarUsuarioPorCpf(cpf: string): Usuario | undefined {
-  return lerBanco().usuarios.find((usuario) => usuario.cpf === cpf);
+export async function buscarUsuarioPorCpf(cpf: string): Promise<Usuario | undefined> {
+  const [linhas] = await conexaoMysql.execute<LinhaUsuario[]>(
+    "SELECT * FROM usuarios WHERE cpf = ? LIMIT 1",
+    [cpf],
+  );
+  return linhas[0] ? converterUsuario(linhas[0]) : undefined;
 }
 
-export function buscarUsuarioPorId(idUsuario: string): Usuario | undefined {
-  return lerBanco().usuarios.find((usuario) => usuario.id === idUsuario);
+export async function buscarUsuarioPorId(idUsuario: string): Promise<Usuario | undefined> {
+  const [linhas] = await conexaoMysql.execute<LinhaUsuario[]>(
+    "SELECT * FROM usuarios WHERE id = ? LIMIT 1",
+    [idUsuario],
+  );
+  return linhas[0] ? converterUsuario(linhas[0]) : undefined;
 }
 
-export function inserirUsuario(dadosUsuario: Omit<Usuario, "id" | "criadoEm">): Usuario {
-  const banco: BancoDeDados = lerBanco();
+export async function inserirUsuario(
+  dadosUsuario: Omit<Usuario, "id" | "criadoEm">,
+): Promise<Usuario> {
+  const idNovoUsuario: string = randomUUID();
 
-  const novoUsuario: Usuario = {
-    ...dadosUsuario,
-    id: randomUUID(),
-    criadoEm: new Date().toISOString(),
-  };
+  await conexaoMysql.execute<ResultSetHeader>(
+    `INSERT INTO usuarios (id, nome_completo, email, telefone, cpf, senha_hash)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      idNovoUsuario,
+      dadosUsuario.nomeCompleto,
+      dadosUsuario.email,
+      dadosUsuario.telefone,
+      dadosUsuario.cpf,
+      dadosUsuario.senhaHash,
+    ],
+  );
 
-  banco.usuarios.push(novoUsuario);
-  salvarBanco(banco);
+  const usuarioCriado: Usuario | undefined = await buscarUsuarioPorId(idNovoUsuario);
 
-  return novoUsuario;
+  if (!usuarioCriado) {
+    throw new Error("Usuário não encontrado logo após o cadastro.");
+  }
+
+  return usuarioCriado;
 }
 
 /* ---------- Tabela: despesas ---------- */
 
-export function listarDespesasDoUsuario(idUsuario: string): Despesa[] {
-  return lerBanco()
-    .despesas.filter((despesa) => despesa.usuarioId === idUsuario)
-    .sort((despesaA, despesaB) => despesaB.data.localeCompare(despesaA.data));
+export async function listarDespesasDoUsuario(idUsuario: string): Promise<Despesa[]> {
+  const [linhas] = await conexaoMysql.execute<LinhaDespesa[]>(
+    "SELECT * FROM despesas WHERE usuario_id = ? ORDER BY data_despesa DESC",
+    [idUsuario],
+  );
+  return linhas.map(converterDespesa);
 }
 
-export function inserirDespesa(idUsuario: string, dadosDespesa: DadosDespesa): Despesa {
-  const banco: BancoDeDados = lerBanco();
-
+export async function inserirDespesa(
+  idUsuario: string,
+  dadosDespesa: DadosDespesa,
+): Promise<Despesa> {
   const novaDespesa: Despesa = {
     id: randomUUID(),
     usuarioId: idUsuario,
@@ -90,48 +142,66 @@ export function inserirDespesa(idUsuario: string, dadosDespesa: DadosDespesa): D
     data: dadosDespesa.data,
   };
 
-  banco.despesas.push(novaDespesa);
-  salvarBanco(banco);
+  await conexaoMysql.execute<ResultSetHeader>(
+    `INSERT INTO despesas (id, usuario_id, titulo, valor, categoria, data_despesa)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      novaDespesa.id,
+      novaDespesa.usuarioId,
+      novaDespesa.titulo,
+      novaDespesa.valor,
+      novaDespesa.categoria,
+      novaDespesa.data,
+    ],
+  );
 
   return novaDespesa;
 }
 
 /* Retorna null quando a despesa não existe ou pertence a outro usuário. */
-export function atualizarDespesa(
+export async function atualizarDespesa(
   idUsuario: string,
   idDespesa: string,
   dadosDespesa: DadosDespesa,
-): Despesa | null {
-  const banco: BancoDeDados = lerBanco();
-  const despesaExistente: Despesa | undefined = banco.despesas.find(
-    (despesa) => despesa.id === idDespesa && despesa.usuarioId === idUsuario,
+): Promise<Despesa | null> {
+  const [linhasExistentes] = await conexaoMysql.execute<LinhaDespesa[]>(
+    "SELECT * FROM despesas WHERE id = ? AND usuario_id = ?",
+    [idDespesa, idUsuario],
   );
 
-  if (!despesaExistente) {
+  if (!linhasExistentes[0]) {
     return null;
   }
 
-  despesaExistente.titulo = dadosDespesa.titulo.trim();
-  despesaExistente.valor = dadosDespesa.valor;
-  despesaExistente.categoria = dadosDespesa.categoria;
-  despesaExistente.data = dadosDespesa.data;
-  salvarBanco(banco);
+  const despesaAtualizada: Despesa = {
+    id: idDespesa,
+    usuarioId: idUsuario,
+    titulo: dadosDespesa.titulo.trim(),
+    valor: dadosDespesa.valor,
+    categoria: dadosDespesa.categoria,
+    data: dadosDespesa.data,
+  };
 
-  return despesaExistente;
-}
-
-export function removerDespesa(idUsuario: string, idDespesa: string): boolean {
-  const banco: BancoDeDados = lerBanco();
-  const quantidadeAntes: number = banco.despesas.length;
-
-  banco.despesas = banco.despesas.filter(
-    (despesa) => !(despesa.id === idDespesa && despesa.usuarioId === idUsuario),
+  await conexaoMysql.execute<ResultSetHeader>(
+    `UPDATE despesas SET titulo = ?, valor = ?, categoria = ?, data_despesa = ?
+     WHERE id = ? AND usuario_id = ?`,
+    [
+      despesaAtualizada.titulo,
+      despesaAtualizada.valor,
+      despesaAtualizada.categoria,
+      despesaAtualizada.data,
+      idDespesa,
+      idUsuario,
+    ],
   );
 
-  if (banco.despesas.length === quantidadeAntes) {
-    return false;
-  }
+  return despesaAtualizada;
+}
 
-  salvarBanco(banco);
-  return true;
+export async function removerDespesa(idUsuario: string, idDespesa: string): Promise<boolean> {
+  const [resultado] = await conexaoMysql.execute<ResultSetHeader>(
+    "DELETE FROM despesas WHERE id = ? AND usuario_id = ?",
+    [idDespesa, idUsuario],
+  );
+  return resultado.affectedRows > 0;
 }

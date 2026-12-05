@@ -27,17 +27,19 @@ function lerParametroTexto(valor: unknown): string {
 }
 
 /* GET /api/despesas — lista as despesas do usuário logado */
-rotasDespesas.get("/", (_requisicao: Request, resposta: Response<Despesa[]>) => {
-  resposta.json(listarDespesasDoUsuario(resposta.locals.usuarioId));
+rotasDespesas.get("/", async (_requisicao: Request, resposta: Response<Despesa[]>) => {
+  resposta.json(await listarDespesasDoUsuario(resposta.locals.usuarioId));
 });
 
 /* GET /api/despesas/relatorio?categoria=&dataInicio=&dataFim= */
-rotasDespesas.get("/relatorio", (requisicao: Request, resposta: Response<RelatorioDespesas>) => {
+rotasDespesas.get("/relatorio", async (requisicao: Request, resposta: Response<RelatorioDespesas>) => {
   const categoriaFiltro: string = lerParametroTexto(requisicao.query.categoria);
   const dataInicio: string = lerParametroTexto(requisicao.query.dataInicio);
   const dataFim: string = lerParametroTexto(requisicao.query.dataFim);
 
-  const despesasFiltradas: Despesa[] = listarDespesasDoUsuario(resposta.locals.usuarioId).filter((despesa) => {
+  const despesasDoUsuario: Despesa[] = await listarDespesasDoUsuario(resposta.locals.usuarioId);
+
+  const despesasFiltradas: Despesa[] = despesasDoUsuario.filter((despesa) => {
     if (ehCategoriaValida(categoriaFiltro) && despesa.categoria !== categoriaFiltro) {
       return false;
     }
@@ -70,7 +72,7 @@ rotasDespesas.get("/relatorio", (requisicao: Request, resposta: Response<Relator
 });
 
 /* POST /api/despesas — cria uma despesa */
-rotasDespesas.post("/", (requisicao: Request, resposta: Response<Despesa | RespostaErro>) => {
+rotasDespesas.post("/", async (requisicao: Request, resposta: Response<Despesa | RespostaErro>) => {
   const dadosDespesa: DadosDespesa = lerDadosDespesa(requisicao.body);
   const mensagemErro: string | null = validarDadosDespesa(dadosDespesa);
 
@@ -79,11 +81,11 @@ rotasDespesas.post("/", (requisicao: Request, resposta: Response<Despesa | Respo
     return;
   }
 
-  resposta.status(201).json(inserirDespesa(resposta.locals.usuarioId, dadosDespesa));
+  resposta.status(201).json(await inserirDespesa(resposta.locals.usuarioId, dadosDespesa));
 });
 
 /* PUT /api/despesas/:id — atualiza uma despesa */
-rotasDespesas.put("/:id", (requisicao: Request<{ id: string }>, resposta: Response<Despesa | RespostaErro>) => {
+rotasDespesas.put("/:id", async (requisicao: Request<{ id: string }>, resposta: Response<Despesa | RespostaErro>) => {
   const dadosDespesa: DadosDespesa = lerDadosDespesa(requisicao.body);
   const mensagemErro: string | null = validarDadosDespesa(dadosDespesa);
 
@@ -92,7 +94,7 @@ rotasDespesas.put("/:id", (requisicao: Request<{ id: string }>, resposta: Respon
     return;
   }
 
-  const despesaAtualizada: Despesa | null = atualizarDespesa(
+  const despesaAtualizada: Despesa | null = await atualizarDespesa(
     resposta.locals.usuarioId,
     requisicao.params.id,
     dadosDespesa,
@@ -107,8 +109,8 @@ rotasDespesas.put("/:id", (requisicao: Request<{ id: string }>, resposta: Respon
 });
 
 /* DELETE /api/despesas/:id — exclui uma despesa */
-rotasDespesas.delete("/:id", (requisicao: Request<{ id: string }>, resposta: Response<RespostaErro>) => {
-  const foiRemovida: boolean = removerDespesa(resposta.locals.usuarioId, requisicao.params.id);
+rotasDespesas.delete("/:id", async (requisicao: Request<{ id: string }>, resposta: Response<RespostaErro>) => {
+  const foiRemovida: boolean = await removerDespesa(resposta.locals.usuarioId, requisicao.params.id);
 
   if (!foiRemovida) {
     resposta.status(404).json({ mensagem: "Despesa não encontrada." });

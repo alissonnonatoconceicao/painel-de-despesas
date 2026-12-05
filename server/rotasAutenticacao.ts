@@ -19,7 +19,7 @@ function lerTexto(valor: unknown): string {
 /* POST /api/auth/cadastro */
 rotasAutenticacao.post(
   "/cadastro",
-  (requisicao: Request, resposta: Response<UsuarioPublico | RespostaErro>) => {
+  async (requisicao: Request, resposta: Response<UsuarioPublico | RespostaErro>) => {
     const corpo = (requisicao.body ?? {}) as Record<string, unknown>;
 
     const dadosCadastro: DadosCadastro = {
@@ -37,17 +37,17 @@ rotasAutenticacao.post(
       return;
     }
 
-    if (buscarUsuarioPorEmail(dadosCadastro.email)) {
+    if (await buscarUsuarioPorEmail(dadosCadastro.email)) {
       resposta.status(409).json({ mensagem: "Já existe uma conta com este e-mail." });
       return;
     }
 
-    if (buscarUsuarioPorCpf(dadosCadastro.cpf)) {
+    if (await buscarUsuarioPorCpf(dadosCadastro.cpf)) {
       resposta.status(409).json({ mensagem: "Já existe uma conta com este CPF." });
       return;
     }
 
-    const usuarioCriado: Usuario = inserirUsuario({
+    const usuarioCriado: Usuario = await inserirUsuario({
       nomeCompleto: dadosCadastro.nomeCompleto,
       email: dadosCadastro.email,
       telefone: dadosCadastro.telefone,
@@ -60,12 +60,12 @@ rotasAutenticacao.post(
 );
 
 /* POST /api/auth/login */
-rotasAutenticacao.post("/login", (requisicao: Request, resposta: Response<RespostaLogin | RespostaErro>) => {
+rotasAutenticacao.post("/login", async (requisicao: Request, resposta: Response<RespostaLogin | RespostaErro>) => {
   const corpo = (requisicao.body ?? {}) as Record<string, unknown>;
   const emailInformado: string = lerTexto(corpo.email);
   const senhaInformada: string = lerTexto(corpo.senha);
 
-  const usuarioEncontrado: Usuario | undefined = buscarUsuarioPorEmail(emailInformado);
+  const usuarioEncontrado: Usuario | undefined = await buscarUsuarioPorEmail(emailInformado);
 
   // Mesma mensagem para e-mail inexistente e senha errada (não revela quais e-mails existem).
   if (!usuarioEncontrado || !conferirSenha(senhaInformada, usuarioEncontrado.senhaHash)) {
@@ -82,8 +82,8 @@ rotasAutenticacao.post("/login", (requisicao: Request, resposta: Response<Respos
 rotasAutenticacao.get(
   "/eu",
   exigirAutenticacao,
-  (_requisicao: Request, resposta: Response<UsuarioPublico | RespostaErro>) => {
-    const usuarioLogado: Usuario | undefined = buscarUsuarioPorId(resposta.locals.usuarioId);
+  async (_requisicao: Request, resposta: Response<UsuarioPublico | RespostaErro>) => {
+    const usuarioLogado: Usuario | undefined = await buscarUsuarioPorId(resposta.locals.usuarioId);
 
     if (!usuarioLogado) {
       resposta.status(401).json({ mensagem: "Usuário não encontrado. Faça login novamente." });
